@@ -1,0 +1,125 @@
+# Same staged structure as disys-lab/gustavo and scarlet-composer's
+# multi-build.yml: bumpversion -> builds -> release, each gated on a
+# commit-message catchphrase.
+#
+#   #bump        tag a new version (patch by default; add #minor or #major)
+#   #linuxbuild  build and run the test suite (dev-mode proofs) on Linux
+#   #macbuild    the same on macOS
+#   #release     create a GitHub Release for the tag made in this run
+#                (needs #bump in the same commit message)
+#
+# Versioning (0.x semver): use #minor when the guest, journal, vk, witness or
+# compiled-circuit format changes (the image ID changes, so old vks stop
+# verifying); the default patch bump otherwise.
+#
+# The git tag is the version. The Cargo.toml versions are not updated.
+
+name: Multi Build
+
+on:
+  push:
+    branches: ["main"]
+
+jobs:
+  bumpversion:
+    if: contains(github.event.head_commit.message, '#bump')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      new_tag: ${{ steps.tag.outputs.new_tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Bump version and push tag
+        id: tag
+        uses: anothrNick/github-tag-action@1.67.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WITH_V: true
+          DEFAULT_BUMP: patch
+          PRERELEASE: false
+          INITIAL_VERSION: "0.1.0"
+
+  linuxbuild:
+    needs: bumpversion
+    if: always() && contains(github.event.head_commit.message, '#linuxbuild') && (needs.bumpversion.result == 'success' || needs.bumpversion.result == 'skipped')
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, ubuntu-22.04]
+        python-version: ["3.11"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Install RISC Zero toolchain
+        run: |
+          cargo install rzup
+          rzup install rust
+      - name: Build
+        run: cargo build --release
+      - name: Test (dev-mode proofs)
+        env:
+          RISC0_DEV_MODE: "1"
+        run: |
+          pip install torch onnx onnxscript
+          python3 tests/test_e2e.py
+
+  macbuild:
+    needs: bumpversion
+    if: always() && contains(github.event.head_commit.message, '#macbuild') && (needs.bumpversion.result == 'success' || needs.bumpversion.result == 'skipped')
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [macos-14, macos-latest]
+        python-version: ["3.11"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Install RISC Zero toolchain
+        run: |
+          cargo install rzup
+          rzup install rust
+      - name: Build
+        run: cargo build --release
+      - name: Test (dev-mode proofs)
+        env:
+          RISC0_DEV_MODE: "1"
+        run: |
+          pip3 install torch onnx onnxscript
+          python3 tests/test_e2e.py
+
+  release:
+    needs: [bumpversion, linuxbuild]
+    # Releases only a tag made in this run, and only if the Linux build and
+    # tests passed when #linuxbuild was also requested.
+    if: always() && contains(github.event.head_commit.message, '#release') && needs.bumpversion.result == 'success' && (needs.linuxbuild.result == 'success' || needs.linuxbuild.result == 'skipped')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.bumpversion.outputs.new_tag }}
+        run: gh release create "$TAG" --title "$TAG" --generate-notes
