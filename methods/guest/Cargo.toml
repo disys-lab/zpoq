@@ -1,0 +1,29 @@
+[package]
+name = "zpoq-guest"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[workspace]
+
+[dependencies]
+zpoq-core = { path = "../../core" }
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+risc0-zkvm = { version = "3", default-features = false, features = ["std", "getrandom"] }
+# tract reads optional env vars at startup; the guest sees only what the host sets (nothing).
+risc0-zkvm-platform = { version = "2", features = ["sys-getenv"] }
+
+[patch.crates-io]
+# tract -> tar -> filetime has no zkVM build; the guest never touches files.
+filetime = { path = "stubs/filetime" }
+# tar, built with its portable (wasm) code paths on the zkVM target.
+tar = { path = "stubs/tar" }
+# inventory, placing its constructors in .init_array on the zkVM target; the
+# guest runs them itself (see main.rs). tract registers its kernels this way.
+inventory = { path = "stubs/inventory" }
+# RISC Zero's accelerated SHA-256 (uses the zkVM's SHA-256 circuit).
+sha2 = { git = "https://github.com/risc0/RustCrypto-hashes", tag = "sha2-v0.10.8-risczero.0" }
+
+[profile.release]
+lto = true
+opt-level = 3

@@ -1,0 +1,43 @@
+zpoq
+Copyright 2026 DISys Lab, Industrial Engineering and Management,
+Oklahoma State University
+
+Licensed under the Apache License, Version 2.0. See the LICENSE file.
+
+--------------------------------------------------------------------------
+Third-party components distributed in source form with this work
+--------------------------------------------------------------------------
+
+methods/guest/stubs/ contains three dependencies patched for the RISC Zero
+zkVM guest. The first two are copies of their upstream crates and remain
+under their own terms; their license files are kept beside them. The changes
+made to each are described in methods/guest/stubs/README.md, as required by
+section 4(b) of the Apache License.
+
+  inventory 0.3.27  (methods/guest/stubs/inventory)
+    Copyright (c) David Tolnay
+    Licensed under MIT OR Apache-2.0. See the LICENSE-MIT and LICENSE-APACHE
+    files in that directory.
+    Modified: target_os = "zkvm" added to the platforms that place
+    constructors in .init_array.
+
+  tar 0.4.47  (methods/guest/stubs/tar)
+    Copyright (c) Alex Crichton
+    Licensed under MIT OR Apache-2.0. See the LICENSE-MIT and LICENSE-APACHE
+    files in that directory.
+    Modified: every target_family = "wasm" cfg widened to include
+    target_os = "zkvm", so the portable code paths are used.
+
+  filetime  (methods/guest/stubs/filetime)
+    An independent reimplementation, written for this project and covered by
+    this work's Apache-2.0 license. It provides only the API surface that tar
+    uses, with every setter returning Unsupported, and contains no code from
+    the upstream filetime crate, whose name and version it shadows so that
+    Cargo can substitute it.
+
+--------------------------------------------------------------------------
+
+zpoq is an independent project. It is not affiliated with or endorsed by
+Zkonduit, the authors of ezkl. "ezkl" is used only to describe compatibility
+with ezkl's settings, file formats and fixed-point arithmetic. zpoq contains
+no ezkl code.

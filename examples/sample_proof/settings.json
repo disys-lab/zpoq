@@ -1,0 +1,16 @@
+{
+  "run_args": {
+    "input_scale": 7,
+    "input_visibility": {
+      "Hashed": {
+        "hash_is_public": true,
+        "outlets": []
+      }
+    },
+    "output_visibility": "Public",
+    "param_scale": 7,
+    "param_visibility": "Fixed",
+    "rebase_scale": null,
+    "scale_rebase_multiplier": 1
+  }
+}

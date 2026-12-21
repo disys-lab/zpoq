@@ -1,0 +1,52 @@
+# Changelog
+
+zpoq was developed in stages; each stage started as a copy of the previous
+one. Hashes, vks and proofs are **not** compatible across stages: regenerate
+them when moving between versions (the journal version guards against mixing
+them up).
+
+## zpoq (renamed from pqzk-compile)
+
+- Renamed: command `zpoq`, Python module `zpoq`, crates `zpoq-core` /
+  `zpoq-methods`, compiled circuits `.zpoq` with header `ZPOQCIRC`, environment
+  variables `ZPOQ_*`. Hash labels changed from `pqzk/...` to `zpoq/...`, so
+  every hash differs from pqzk-compile's.
+- Witnesses, as in ezkl: `gen_witness` (witness.json with `inputs`/`outputs`,
+  `pretty_elements`, `processed_*` hashes, the public part), `prove --witness`,
+  and `check_witness` (does a proof commit what a witness says). Witnesses are
+  computed by the zkVM program in a witness mode, so they match proofs exactly.
+- Hashes are computed only where the settings need them (or for a witness).
+- README: independence note, witnesses, scale versus speed, comparison with
+  ezkl, security model.
+- Journal version 3, vk version 3.
+
+## pqzk-compile
+
+- `compile_circuit`: the simplified model is compiled once into a flat list of
+  integer steps with every fixed-point decision made in advance; the zkVM runs
+  the circuit directly. The zkVM always executes a circuit (compiling ONNX
+  itself if given ONNX), so both routes give the same hashes and vk.
+- In fixed point, the architecture and params hashes come from the circuit.
+- The previous node-by-node evaluator was replaced by the compiler and
+  executor; identical integers on all 116 of ezkl's example models that run.
+- MLP proof: 75 min (float) → 5.3 min, then 192 s with one segment.
+- Journal version 3.
+
+## pqzk-quant
+
+- ezkl-style fixed point: `input_scale`, `param_scale`,
+  `scale_rebase_multiplier`, `rebase_scale`; ezkl's quantization, constant,
+  rescaling and rebasing rules. Integer outputs identical to ezkl's on 92 of
+  the 110 example models ezkl can run.
+- Exact bit-level quantization of f32 values; integer matmul and conv kernels.
+- Scales are committed in proofs and pinned in the vk.
+- Float mode kept behind `--float` / `float_mode=True`.
+- Journal version 2.
+
+## pqzk
+
+- First version: ezkl's workflow and settings (visibilities: private, public,
+  hashed, fixed) on RISC Zero with tract running the model in f32.
+- SHA-256 hashing, compiled guest, CLI and Python wrapper, `compress`,
+  dev-mode refusal, tests with real proofs.
+- Journal version 1.

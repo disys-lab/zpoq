@@ -1,0 +1,11 @@
+[package]
+name = "zpoq-methods"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[build-dependencies]
+risc0-build = "3"
+
+[package.metadata.risc0]
+methods = ["guest"]

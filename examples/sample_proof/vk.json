@@ -1,0 +1,18 @@
+{
+  "arch_hash": "213434d12d17ee3d24b4f5a81a4265172adffacae9dd7ce097c6a0303040da6a",
+  "hash_alg": "sha256",
+  "image_id": "dd3007b690abe807b558ac32f90d30c6614d7e430cd4b8d79d2728655b598740",
+  "params_hash": "d92013e44ee3795ba0e42014c4719fdb1f137a3ae69cf2026a784d8ca1b1c7ba",
+  "quant": {
+    "input_scale": 7,
+    "param_scale": 7,
+    "rebase_scale": null,
+    "scale_rebase_multiplier": 1
+  },
+  "settings": {
+    "input_visibility": "hashed/public",
+    "output_visibility": "public",
+    "param_visibility": "fixed"
+  },
+  "zpoq_vk_version": 3
+}

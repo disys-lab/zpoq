@@ -1,0 +1,5 @@
+[package]
+name = "filetime"
+version = "0.2.30"
+edition = "2021"
+description = "Stub of filetime for the zkVM guest, which has no file system. Every setter returns Unsupported."

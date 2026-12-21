@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = ["core", "host", "methods"]
+
+[profile.release]
+debug = 0
+lto = false
+
+[profile.dev]
+opt-level = 3
