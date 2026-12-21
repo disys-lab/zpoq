@@ -224,6 +224,29 @@ zpoq.setup("c.onnx", "s_public.json", "vk_c.json")
 rejects("proof checked against a vk for another architecture",
         lambda: zpoq.verify("p_public.json", "vk_c.json", allow_dev=True))
 
+
+def edited_vk(path, **changes):
+    vk = json.loads(Path("vk_public.json").read_text())
+    vk.update(changes)
+    Path(path).write_text(json.dumps(vk))
+    return path
+
+
+rejects("vk with an unsupported version",
+        lambda: zpoq.verify("p_public.json", edited_vk("vk_v2.json", zpoq_vk_version=2), allow_dev=True))
+rejects("vk with another hash algorithm",
+        lambda: zpoq.verify("p_public.json", edited_vk("vk_alg.json", hash_alg="poseidon"), allow_dev=True))
+rejects("vk for another program (image ID)",
+        lambda: zpoq.verify("p_public.json", edited_vk("vk_img.json", image_id="00" * 32), allow_dev=True))
+
+# The proof file's image_id is only a label: relabelling the proof to match a
+# vk for another program must still fail, on the receipt itself.
+relabelled = json.loads(Path("p_public.json").read_text())
+relabelled["image_id"] = "00" * 32
+Path("p_relabelled.json").write_text(json.dumps(relabelled))
+rejects("proof relabelled with the image ID of another program",
+        lambda: zpoq.verify("p_relabelled.json", "vk_img.json", allow_dev=True))
+
 fixed = zpoq.gen_settings("s_fixed.json", param_visibility="fixed")
 zpoq.setup("a.onnx", fixed, "vk_fixed_a.json")
 zpoq.prove("a.onnx", fixed, "input.json", "p_fixed_a.json")

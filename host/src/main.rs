@@ -501,6 +501,9 @@ fn journal_json(j: &Journal) -> Value {
     })
 }
 
+/// Version of the vk format written by `setup` and accepted by `verify`.
+const VK_VERSION: u64 = 3;
+
 fn image_id_hex() -> String {
     hex::encode(Digest::from(ZPOQ_GUEST_ID).as_bytes())
 }
@@ -622,7 +625,7 @@ fn main() -> Result<()> {
             // With "fixed" params the vk pins the weights, as ezkl's does.
             let params_hash = (s.param_visibility == Vis::Fixed).then(|| hex::encode(hash_params(&params)));
             write_json(&vk, &json!({
-                "zpoq_vk_version": 3,
+                "zpoq_vk_version": VK_VERSION,
                 "image_id": image_id_hex(),
                 "hash_alg": HASH_ALG,
                 "settings": settings_json(&s),
@@ -764,9 +767,25 @@ fn main() -> Result<()> {
         Cmd::Verify { proof, vk, allow_dev } => {
             let p: Value = serde_json::from_slice(&fs::read(&proof)?)?;
             let k: Value = serde_json::from_slice(&fs::read(&vk)?)?;
+            // 0. The vk: a format and hash algorithm this build understands.
+            ensure!(k["zpoq_vk_version"].as_u64() == Some(VK_VERSION),
+                    "unsupported vk version {} (this build of zpoq expects {VK_VERSION}); regenerate the vk with `zpoq setup`",
+                    k["zpoq_vk_version"]);
+            ensure!(k["hash_alg"].as_str() == Some(HASH_ALG), "the vk's hash algorithm is {}, not {HASH_ALG}", k["hash_alg"]);
+
+            // The proof file's image_id is only a label: what binds the program
+            // is the receipt, checked against the vk's image ID below. When the
+            // label already differs from the vk, say so plainly rather than
+            // failing with a generic "proof is invalid".
+            if let (Some(pid), Some(kid)) = (p["image_id"].as_str(), k["image_id"].as_str()) {
+                ensure!(pid.eq_ignore_ascii_case(kid),
+                        "the proof file says it was made by program {pid}, but the vk expects program {kid} (a different build or version of zpoq)");
+            }
+
             let receipt: Receipt = bincode::deserialize(&hex_field(&p, "receipt")?).context("decoding receipt")?;
 
             // 1. The STARK: this exact guest program ran and produced this journal.
+            //    The image ID comes from the vk, never from the proof file.
             let image_id = Digest::try_from(hex_field(&k, "image_id")?.as_slice()).map_err(|_| anyhow!("bad image_id"))?;
             let is_fake = matches!(receipt.inner, InnerReceipt::Fake(_));
             ensure!(!is_fake || allow_dev, "this is a dev-mode (fake) proof; refusing it");

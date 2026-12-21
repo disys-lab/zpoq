@@ -5,6 +5,20 @@ one. Hashes, vks and proofs are **not** compatible across stages: regenerate
 them when moving between versions (the journal version guards against mixing
 them up).
 
+## Unreleased
+
+- `verify` checks the vk itself: its format version (`zpoq_vk_version`, 3)
+  and hash algorithm (`sha256`), with clear errors.
+- `verify` reports a different program plainly: when the proof file's
+  `image_id` label differs from the vk's, it says which build made the proof
+  instead of "proof is invalid". The image ID used for verification still
+  comes only from the vk.
+- Verification reviewed against ezkl's `verify`: every check has a
+  counterpart, and zpoq is stricter on unverified display values, dev-mode
+  proofs, versions and trusted setup (README, "What the verifier checks").
+- Tests: vks with another version, hash algorithm or image ID are refused, and
+  so is a proof relabelled with another program's image ID.
+
 ## zpoq (renamed from pqzk-compile)
 
 - Renamed: command `zpoq`, Python module `zpoq`, crates `zpoq-core` /

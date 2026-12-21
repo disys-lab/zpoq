@@ -228,13 +228,37 @@ activations, scales and shapes, and the original of anything hashed.
 
 `verify` checks, in order:
 
-1. the STARK is valid for the image ID in `vk.json` (dev-mode proofs are refused);
-2. the journal's visibility settings and scale settings equal the vk's;
-3. the architecture hash equals the vk's;
-4. with `fixed` params, the weights hash equals the vk's.
+1. the vk is in a format this build understands (`zpoq_vk_version`) and uses
+   SHA-256 (`hash_alg`);
+2. the STARK is valid for the image ID in `vk.json` (dev-mode proofs are refused);
+3. the journal's version and hash algorithm are the expected ones;
+4. the journal's visibility settings and scale settings equal the vk's;
+5. the architecture hash equals the vk's;
+6. with `fixed` params, the weights hash equals the vk's.
 
-The public values are always read from the verified receipt, never from the
-`public` field of `proof.json` (that field is there for convenience only).
+The image ID always comes from the vk. The `image_id` field of `proof.json` is
+only a label: when it differs from the vk's, `verify` stops early with a clear
+message (the proof was made by another build or version of zpoq), but
+relabelling a proof does not help, because the receipt itself is checked
+against the vk's image ID. Likewise, the public values are always read from
+the verified receipt, never from the `public` field of `proof.json` (that
+field is there for convenience only).
+
+`verify` does not compare the committed values with anything: it returns them,
+and the caller decides whether they are the expected ones (for a hashed input,
+by hashing their own copy of it). `check-witness` does this comparison against
+a witness.
+
+**Compared with ezkl's `verify`.** Each check has a counterpart in ezkl's: the
+circuit is identified by the verifier's own vk (in zpoq, image ID plus
+architecture hash), the public values are those the proof itself
+authenticates, settings mismatches fail, `fixed` weights are pinned by the vk,
+and comparing the public values with expected ones is left to the caller. zpoq
+is stricter in four places: ezkl's `pretty_public_inputs` in the proof file
+are not verified (zpoq ignores the file's `public` field and reads the
+journal); zpoq refuses dev-mode (fake) proofs; it checks journal and vk
+versions; and there is no SRS to trust. In both, the vk must come from a
+source the verifier trusts.
 
 ### Hashes
 
