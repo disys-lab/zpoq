@@ -18,6 +18,12 @@ them up).
   proofs, versions and trusted setup (README, "What the verifier checks").
 - Tests: vks with another version, hash algorithm or image ID are refused, and
   so is a proof relabelled with another program's image ID.
+- Release workflow (`.github/workflows/multi-build.yml`), staged as in
+  disys-lab's other packages: `#bump` tags vX.Y.Z, `#linuxbuild` / `#macbuild`
+  build and test, `#release` creates a GitHub Release, `#dockerbuild` pushes a
+  linux/amd64 CLI image to ghcr.io/disys-lab/zpoq. `#release` and
+  `#dockerbuild` need `#bump` in the same message, so each release and image
+  matches exactly one tag. First release: v0.1.0.
 
 ## zpoq (renamed from pqzk-compile)
 

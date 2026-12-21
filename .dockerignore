@@ -1,0 +1,8 @@
+target/
+.git/
+.github/
+.idea/
+notes/
+examples/out/
+**/__pycache__/
+*.pyc
