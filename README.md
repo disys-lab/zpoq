@@ -284,6 +284,104 @@ Hashed inputs and outputs can take a salt (`--salt <hex>`), so a hash of a value
 from a small set (a label, a short input) cannot be guessed. ezkl does not
 salt, so it is off by default.
 
+## Installation
+
+zpoq builds from source; the steps below are for Linux x86_64 (tested on
+Ubuntu 26.04). You need Rust (stable, via [rustup](https://rustup.rs)) and RISC
+Zero's toolchain. The first build takes a while: RISC Zero's prover includes
+large C++ (and, for the GPU build, CUDA) kernels.
+
+### Common steps
+
+```bash
+git clone https://github.com/disys-lab/zpoq
+cd zpoq
+
+# RISC Zero toolchain: the zkVM Rust compiler and r0vm
+cargo install rzup
+rzup install rust && rzup install r0vm && rzup show
+
+# protoc is needed to build RISC Zero's dependencies
+sudo apt-get install -y protobuf-compiler
+```
+
+### CPU build
+
+```bash
+CARGO_TARGET_DIR=target-cpu cargo build --release -p zpoq
+```
+
+Try it on the sample model:
+
+```bash
+cd examples/sample_proof
+../../target-cpu/release/zpoq setup  --model network.zpoq --settings settings.json --vk /tmp/vk_cpu.json
+time ../../target-cpu/release/zpoq prove --model network.zpoq --settings settings.json \
+     --input input.json --proof /tmp/proof_cpu.json
+../../target-cpu/release/zpoq verify --proof /tmp/proof_cpu.json --vk /tmp/vk_cpu.json
+```
+
+### GPU build (NVIDIA, CUDA)
+
+RISC Zero's CUDA prover is a build option of `risc0-zkvm`; zpoq needs no code
+change to use it. Requires an NVIDIA driver and the CUDA toolkit. The settings
+below are for Ubuntu's packaged CUDA (`nvidia-cuda-toolkit`, installed under
+`/usr/lib/cuda`) with CUDA 12.4, which supports gcc up to 13:
+
+```bash
+cd ~/zpoq    # the repository root
+export CC=/usr/bin/gcc-13
+export CXX=/usr/bin/g++-13
+export NVCC_CCBIN=/usr/bin/g++-13
+export CUDA_PATH=/usr/lib/cuda
+export CUDA_LIBRARY_PATH=/usr/lib/cuda
+CARGO_TARGET_DIR=target-gpu cargo build --release -p zpoq --features risc0-zkvm/cuda
+```
+
+Try it on the sample model:
+
+```bash
+cd examples/sample_proof
+../../target-gpu/release/zpoq setup  --model network.zpoq --settings settings.json --vk /tmp/vk_gpu.json
+time ../../target-gpu/release/zpoq prove --model network.zpoq --settings settings.json \
+     --input input.json --proof /tmp/proof_gpu.json
+../../target-gpu/release/zpoq verify --proof /tmp/proof_gpu.json --vk /tmp/vk_gpu.json
+```
+
+`verify` should print `"verified": true` and `"dev_mode": false`. The two
+builds make the same proofs; only proving time differs.
+
+The Python wrapper looks for the binary in `target/release`, so with these
+build directories point it at one: `export ZPOQ_BIN=$PWD/target-gpu/release/zpoq`
+(from the repository root), or put the binary on `PATH`.
+
+Why these settings:
+
+- `protoc`: with the CUDA feature, RISC Zero's Groth16 prover is compiled too,
+  although zpoq never uses it.
+- `CC` / `CXX`: the CUDA kernels are compiled through the `cc` crate, which
+  passes `-ccbin` from `CXX`, so `NVCC_CCBIN` alone is overridden. Don't use
+  nvcc's `-allow-unsupported-compiler` instead.
+- `CUDA_LIBRARY_PATH`: the crate that locates CUDA on Linux only looks in
+  `/usr/local/cuda*`, `/opt/cuda` and that variable.
+
+#### Measured results
+
+Sample model (`examples/sample_proof`: 4→8→3 MLP, scale 7, hashed input,
+public output, fixed weights), succinct receipt, on a Dell Precision 3660
+(Intel Core i9-13900K, 24 cores / 32 threads, 61 GB RAM; NVIDIA RTX 4090,
+24 GB; Ubuntu 26.04, CUDA 12.4). Every proof verified (`"verified": true`,
+`"dev_mode": false`) with the same output `[33, -45, 12]`, which matches
+ezkl's `gen_witness`.
+
+| Build | Proving time |
+|---|---|
+| CPU (`target-cpu`) | 15.0 s |
+| GPU (`target-gpu`) | **1.8 s** (2.0 s on the first run) |
+
+Proving time is wall-clock time from `time zpoq prove`. More measurements,
+and ezkl on the same machine, are in "Performance".
+
 ## Usage
 
 ### Python (ezkl-style)
@@ -343,16 +441,8 @@ tests/           test_e2e.py, compare_ezkl.py, ezkl_oracle.py
 CHANGELOG.md     how the project evolved, and where compatibility breaks
 ```
 
-## Building
+## Development
 
-Requirements: Rust (stable), and RISC Zero's Rust toolchain for the zkVM target:
-
-```
-cargo install rzup && rzup install rust
-cargo build --release
-```
-
-The first build takes a while (RISC Zero's prover includes large C++ kernels).
 For quick iteration, `RISC0_DEV_MODE=1` makes `prove` produce fake proofs, which
 `verify` refuses unless given `--allow-dev`.
 
@@ -396,24 +486,31 @@ the guest sees none) and uses RISC Zero's accelerated `sha2`.
 
 ## Performance
 
-Real proofs of the 4→8→3 MLP in `examples/simple_mlp.py`, on a 2-core cloud
-VM with 8 GB of RAM and no GPU:
+All measurements are on one machine: a Dell Precision 3660 (Intel Core
+i9-13900K, 24 cores / 32 threads, 61 GB RAM) with an NVIDIA RTX 4090 (24 GB),
+Ubuntu 26.04, CUDA 12.4. "CPU" is the default build, "GPU" the CUDA build (see
+"Installation"). Real proofs of the 4→8→3 MLP in `examples/simple_mlp.py`
+(scale 7, private input, public output, fixed weights), succinct receipts,
+default `--segment-po2 19`; times are wall-clock, median of three runs where
+repeated:
 
 | | compiled circuit, fixed point | ONNX in the zkVM, float mode |
 |---|---|---|
-| zkVM cycles (`zpoq execute`) | 0.10M | 2.57M |
-| cycles proven, incl. paging and padding | 0.26M in 1 segment | 5.77M in 22 segments |
-| proving time, succinct receipt (default) | **3.2 min** (192 s; 5.3 min with `--segment-po2 18`) | 75 min |
-| verification time | 23 ms | 0.4 s |
-| proof size (succinct) | 223 KB | 223 KB |
-| peak memory | about 2.6 GB | about 2.6 GB |
+| zkVM cycles (`zpoq execute`) | 0.10M | 2.58M |
+| cycles proven, incl. paging and padding | 0.26M in 1 segment | 4.72M in 9 segments |
+| proving time, CPU | 15.0 s | 263 s |
+| proving time, GPU | **1.8 s** | 9.3 s |
+| verification time | 0.01 s | 0.01 s |
+| proof size | 223 KB receipt (448 KB as hex in `proof.json`) | the same |
+| peak memory, CPU | 2.4 GB | 4.8 GB |
+| peak memory, GPU | 0.4 GB RAM + 6.4 GB GPU | 0.5 GB RAM + 8.8 GB GPU |
 
 The compiled proof's output, `[33, -45, 12]` at scale 7, is exactly what ezkl's
 `gen_witness` gives for the same model and input.
 
-With the default `--segment-po2 19`, the whole run fits one segment of 2^18
-cycles (39% computation, 58% paging, 3% reserved): **192 s** for a succinct
-proof on this machine. Making it with `prove --witness` changes nothing.
+With the default `--segment-po2 19`, the compiled run fits one segment of
+2^18 cycles (39% computation, 58% paging, 3% reserved). Making the proof with
+`prove --witness` changes nothing.
 
 `examples/sample_proof/` has a real proof made this way (hashed input, public
 output, fixed weights), with its model, compiled circuit, settings, vk and
@@ -427,10 +524,9 @@ zpoq check-witness --proof examples/sample_proof/proof.json --witness examples/s
 The vk's image ID is that of the build that made it; a rebuilt guest gets a
 different ID.
 
-That is slow because of the machine: RISC Zero's CPU prover scales with cores,
-and its GPU prover (`cuda` / `metal` features of `risc0-zkvm`) or remote
-proving (Boundless) are orders of magnitude faster. Use one of those for real
-models.
+RISC Zero's prover scales with CPU cores and runs much faster on a GPU: 8x
+here for the compiled circuit, 28x in float mode. Remote proving (Boundless)
+is another option, but the prover then sees private inputs.
 
 Where the cycles go in float mode, from `ZPOQ_TRACE=1 zpoq execute ...`:
 
@@ -453,10 +549,12 @@ Cycle counts for some of ezkl's example models (no optimiser): `1l_conv`
 Options that trade speed for something else:
 
 - `--segment-po2` (default 19): cycles per proving chunk, 2^po2. Smaller uses
-  less memory; 18 needs about 2.6 GB.
+  less memory on larger models. For the MLP, 18 splits the run into two
+  segments and is slower (CPU 25.7 s, GPU 2.3 s) with no memory saving.
 - `--receipt succinct` (default) folds all segments into one small receipt with
   a recursion step. `--receipt composite` skips that step, so it is faster, but
-  the proof is larger and shows the number of segments, which hints at the
+  the proof is larger (513 KB file for the MLP; CPU 11.3 s, GPU 1.6 s) and
+  shows the number of segments, which hints at the
   model's size. `zpoq compress` turns a composite proof into a succinct one
   later, so the two steps can run separately (or on different machines).
 
@@ -506,26 +604,29 @@ about 20, see "Security model" on overflow.
 ### Compared with ezkl
 
 Same MLP, same input, scale 7, private input, public output, fixed weights,
-same 2-core machine (ezkl 23.0.5 from PyPI, with a locally generated SRS):
+same machine. ezkl v22.2.2 built from source with its ICICLE GPU support
+(`ENABLE_ICICLE_GPU` set for the GPU runs), KZG with a locally generated SRS
+(2^17 rows):
 
-| | ezkl (Halo2 + KZG) | zpoq (compiled circuit) |
-|---|---|---|
-| prove | **15.3 s** | 192 s |
-| setup | 11.3 s, plus the SRS | none |
-| proving key | 528 MB | none |
-| proof size | 17 KB | 223 KB |
-| verify | 0.09 s | 0.02 s |
-| output | `[33, -45, 12]` | `[33, -45, 12]` |
-| post-quantum | no | yes |
+| | ezkl CPU | ezkl GPU | zpoq CPU | zpoq GPU |
+|---|---|---|---|---|
+| prove | 1.8 s | **1.4 s** | 15.0 s | 1.8 s |
+| setup | 1.6 s, plus the SRS | 1.2 s, plus the SRS | vk only, no keys | vk only, no keys |
+| proving key | 554 MB | 554 MB | none | none |
+| proof size | 18 KB | 18 KB | 223 KB | 223 KB |
+| verify | 0.05 s | 0.24 s | 0.01 s | 0.01 s |
+| output | `[33, -45, 12]` | `[33, -45, 12]` | `[33, -45, 12]` | `[33, -45, 12]` |
+| post-quantum | no | no | yes | yes |
 
-For a model this small, zpoq's time is almost all fixed zkVM overhead: 39% of
-the proven cycles are the computation, 58% paging (memory the program touches,
-much of it tract code), and recursion folds the proof into one receipt. The
-levers, largest first: GPU or more CPU cores (RISC Zero's prover scales with
-both); one segment instead of several (`--segment-po2`, already the default
-choice here: 317 s → 192 s); a lean zkVM program without tract for compiled
-circuits (fewer pages, possibly the next smaller segment size; not done);
-composite receipts (no recursion, larger proof); remote proving.
+For a model this small, ezkl proves faster and its proofs are much smaller;
+zpoq on the GPU is about as fast as ezkl on the CPU. zpoq's time is almost all
+fixed zkVM overhead: 39% of the proven cycles are the computation, 58% paging
+(memory the program touches, much of it tract code), and recursion folds the
+proof into one receipt. The levers, largest first: a GPU (15.0 s → 1.8 s) or
+more CPU cores; one segment instead of several (`--segment-po2 19` rather
+than 18: 25.7 s → 15.0 s on the CPU); a lean zkVM program without tract for
+compiled circuits (fewer pages, possibly the next smaller segment size; not
+done); composite receipts (no recursion, larger proof); remote proving.
 
 ## Security model
 

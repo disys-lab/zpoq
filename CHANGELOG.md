@@ -7,6 +7,20 @@ them up).
 
 ## Unreleased
 
+- GPU proving: `cargo build --release -p zpoq --features risc0-zkvm/cuda`
+  (RISC Zero's CUDA prover; no code change).
+- Benchmarks redone on one machine, which is now the only one reported: a
+  Dell Precision 3660 (i9-13900K, 32 threads) with an RTX 4090. MLP proof:
+  15.0 s CPU, 1.8 s GPU (float mode 263 s / 9.3 s). ezkl v22.2.2 on the same
+  machine: 1.8 s CPU, 1.4 s GPU. Cycle counts are machine-independent and
+  unchanged.
+- README: new "Installation" section (before "Usage") with CPU and GPU builds,
+  the settings Ubuntu's packaged CUDA needs (protoc, gcc 13 through
+  `CC`/`CXX`, `CUDA_LIBRARY_PATH`) and the measured results. "Building" is now
+  "Development" (dev mode, tests, patched dependencies).
+
+## v0.1.1
+
 - `verify` checks the vk itself: its format version (`zpoq_vk_version`, 3)
   and hash algorithm (`sha256`), with clear errors.
 - `verify` reports a different program plainly: when the proof file's

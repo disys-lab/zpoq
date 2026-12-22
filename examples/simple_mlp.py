@@ -37,7 +37,7 @@ print("mock:", zpoq.mock(circuit, settings, inp)["outputs"])
 vk = zpoq.setup(circuit, settings, out / "vk.json")
 print("zkVM cycles:", zpoq.execute(circuit, settings, inp)["cycles"])
 
-# A real proof of this compiled model takes ~5 min on 2 CPU cores.
+# A real proof of this compiled model takes seconds (README, "Performance").
 # RISC0_DEV_MODE=1 makes a fake proof for a quick run-through.
 dev = bool(os.environ.get("RISC0_DEV_MODE"))
 zpoq.prove(circuit, settings, inp, out / "proof.json", segment_po2=18)
