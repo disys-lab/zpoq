@@ -7,6 +7,14 @@ them up).
 
 ## Unreleased
 
+- `input_hash_mode: "per_tensor"` (`run_args`, `gen-settings
+  --input-hash-mode`, Python `input_hash_mode=`): hashed inputs are published
+  as one hash per input tensor, so that each can be compared with the output
+  hash of another proof (README, "Hashes"). The mode is committed in the
+  journal and the vk. Such journals have version 4. The default, `combined`, is
+  unchanged: same hashes, and the same version 3 journals and vk format. The
+  guest program changed, so its image ID did too: make new vks for proofs made
+  with this version. Earlier proofs still verify against their own vks.
 - GPU proving: `cargo build --release -p zpoq --features risc0-zkvm/cuda`
   (RISC Zero's CUDA prover; no code change).
 - Benchmarks redone on one machine, which is now the only one reported: a

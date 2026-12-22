@@ -75,13 +75,20 @@ def export(model, sample_input, onnx_path="network.onnx", input_path="input.json
 def gen_settings(settings_path="settings.json", input_visibility="private",
                  output_visibility="public", param_visibility="private",
                  input_scale: int = 7, param_scale: int = 7, scale_rebase_multiplier: int = 1,
-                 rebase_scale: int | None = None, float_mode: bool = False) -> str:
+                 rebase_scale: int | None = None, float_mode: bool = False,
+                 input_hash_mode: str = "combined") -> str:
     """Write an ezkl-format settings.json.
 
     Visibilities: "private", "public", "hashed" (or "hashed/public"), and
     "fixed" for params. Scales work as in ezkl: a value x is stored as the
     integer round(x * 2^scale), so scale 7 gives steps of 1/128 and scale 10
-    steps of 1/1024. float_mode=True runs the model in f32 instead."""
+    steps of 1/1024. float_mode=True runs the model in f32 instead.
+
+    input_hash_mode="per_tensor" (with hashed inputs) publishes one hash per
+    input tensor instead of one over all of them: public["inputs"]["sha256"]
+    is then a list, in the order of the ONNX graph's inputs. Each entry equals
+    the output hash of a proof whose only output is that tensor, if both use
+    the same salt, so proofs can be chained by comparing hashes."""
     args = ["gen-settings", "--settings", settings_path,
             "--input-visibility", input_visibility,
             "--output-visibility", output_visibility,
@@ -90,6 +97,8 @@ def gen_settings(settings_path="settings.json", input_visibility="private",
             "--scale-rebase-multiplier", str(scale_rebase_multiplier)]
     if rebase_scale is not None:
         args += ["--rebase-scale", str(rebase_scale)]
+    if input_hash_mode != "combined":
+        args += ["--input-hash-mode", input_hash_mode]
     if float_mode:
         args.append("--float")
     _run(*args)
