@@ -9,9 +9,11 @@ network.onnx, settings.json, input.json, vk.json and proof.json made without
 dev mode.
 """
 
+import hashlib
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -53,12 +55,12 @@ work = Path(tempfile.mkdtemp(prefix="zpoq-test-"))
 os.chdir(work)
 
 
-def quiet_export(model, onnx, inp):
+def quiet_export(model, onnx, inp, sample=x):
     # torch.onnx prints progress to stdout; keep the test output readable.
     import contextlib
     import io
     with contextlib.redirect_stdout(io.StringIO()):
-        zpoq.export(model, x, onnx, inp)
+        zpoq.export(model, sample, onnx, inp)
 
 
 # --- statement checks, with dev-mode proofs ---------------------------------
@@ -188,6 +190,99 @@ check("private inputs: in the witness, not in the proof, report says so",
       wp["inputs"] == [[64, -128, 32, 256]] and json.loads(Path("p_wp.json").read_text())["public"]["inputs"] == "hidden"
       and rp["consistent"] and any("private" in c["detail"] for c in rp["checks"] if c["item"] == "inputs"))
 
+# --- per-tensor input hashes (input_hash_mode) ----------------------------------
+def tensor_hash(tensors, salt_hex=""):
+    """The documented SHA-256 of a list of fixed-point tensors, computed here
+    independently of zpoq. Each tensor is (dims, scale, integers)."""
+    s = bytes.fromhex(salt_hex)
+    buf = b"zpoq/tensors/v1" + struct.pack("<I", len(s)) + s + struct.pack("<I", len(tensors))
+    for dims, scale, values in tensors:
+        buf += struct.pack(f"<BiI{len(dims)}Q{len(values)}q", 2, scale, len(dims), *dims, *values)
+    return hashlib.sha256(buf).hexdigest()
+
+
+class Aggregator(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.lin = torch.nn.Linear(3, 3)
+
+    def forward(self, left, right, nonce):
+        return self.lin(left - right) + nonce.sum()
+
+
+# Two leaf proofs, one output each, feeding a three-input aggregator.
+hashed = dict(input_visibility="hashed", output_visibility="hashed", param_visibility="fixed")
+s_comb = zpoq.gen_settings("s_comb.json", **hashed)
+s_each = zpoq.gen_settings("s_each.json", input_hash_mode="per_tensor", **hashed)
+leaves = []
+for i, (onnx, inp) in enumerate([("a.onnx", "input.json"), ("b.onnx", "input2.json")]):
+    zpoq.setup(onnx, s_comb, f"vk_leaf{i}.json")
+    lw = zpoq.gen_witness(inp, onnx, f"w_leaf{i}.json", settings=s_comb, salt=salt)
+    zpoq.prove(onnx, s_comb, proof_path=f"p_leaf{i}.json", witness=f"w_leaf{i}.json")
+    leaves.append((lw, zpoq.verify(f"p_leaf{i}.json", f"vk_leaf{i}.json", allow_dev=True)["outputs"]["sha256"]))
+
+torch.manual_seed(2)
+quiet_export(Aggregator(), "agg.onnx", "_.json", (torch.zeros(1, 3), torch.ones(1, 3), torch.ones(1, 2)))
+nonce = [0.125, -3.0]
+agg_data = [[float(v) for v in lw["pretty_elements"]["rescaled_outputs"][0]] for lw, _ in leaves] + [nonce]
+Path("agg.json").write_text(json.dumps({"input_data": agg_data}))
+zpoq.compile_circuit("agg.onnx", "agg.zpoq", s_each)
+for name, s in (("each", s_each), ("comb", s_comb)):
+    zpoq.setup("agg.zpoq", s, f"vk_agg_{name}.json")
+    zpoq.gen_witness("agg.json", "agg.zpoq", f"w_agg_{name}.json", settings=s, salt=salt)
+    zpoq.prove("agg.zpoq", s, proof_path=f"p_agg_{name}.json", witness=f"w_agg_{name}.json")
+v_each, v_comb = (zpoq.verify(f"p_agg_{n}.json", f"vk_agg_{n}.json", allow_dev=True) for n in ("each", "comb"))
+agg_tensors = [([1, len(d)], 7, [round(f * 128) for f in d]) for d in agg_data]
+each = v_each["inputs"]["sha256"]
+check("per_tensor: three input hashes, each the hash of that input alone, in order",
+      each == [tensor_hash([t], salt) for t in agg_tensors])
+check("per_tensor: each leaf's output hash == the aggregator's matching input hash", each[:2] == [h for _, h in leaves])
+check("per_tensor: same hashes from a native run",
+      zpoq.mock("agg.zpoq", s_each, "agg.json", salt=salt, native=True)["inputs"]["sha256"] == each)
+check("per_tensor: the mode is public and in the vk; journal version 4",
+      v_each["settings"]["input_hash_mode"] == "per_tensor" and v_each["version"] == 4
+      and json.loads(Path("vk_agg_each.json").read_text())["settings"] == v_each["settings"])
+check("combined (default): one hash over all inputs, no mode in the settings, journal version 3",
+      v_comb["inputs"] == {"sha256": tensor_hash(agg_tensors, salt)}
+      and "input_hash_mode" not in v_comb["settings"] and v_comb["version"] == 3)
+check("both modes: same output and architecture hashes",
+      v_each["outputs"] == v_comb["outputs"] and v_each["arch_hash"] == v_comb["arch_hash"])
+Path("agg_bad.json").write_text(json.dumps({"input_data": [agg_data[0], [agg_data[1][0] + 1 / 128, *agg_data[1][1:]], nonce]}))
+zpoq.prove("agg.zpoq", s_each, "agg_bad.json", "p_agg_bad.json", salt=salt)
+bad_hashes = zpoq.verify("p_agg_bad.json", "vk_agg_each.json", allow_dev=True)["inputs"]["sha256"]
+check("per_tensor: changing one input by 1/128 breaks that link only",
+      [p == q for p, q in zip(bad_hashes, each)] == [True, False, True])
+rejects("per_tensor proof against a combined vk", lambda: zpoq.verify("p_agg_each.json", "vk_agg_comb.json", allow_dev=True))
+rejects("combined proof against a per_tensor vk", lambda: zpoq.verify("p_agg_comb.json", "vk_agg_each.json", allow_dev=True))
+check("check_witness: per_tensor proof and witness", zpoq.check_witness("p_agg_each.json", "w_agg_each.json", allow_dev=True)["consistent"])
+try:
+    zpoq.check_witness("p_agg_bad.json", "w_agg_each.json", allow_dev=True)
+    check("check_witness: per_tensor proof of other inputs -- was accepted", False)
+except zpoq.ZpoqError as e:
+    check("check_witness: names the input that differs", "inputs: tensors [1]" in str(e))
+w3 = json.loads(Path("w_agg_each.json").read_text())
+w3["inputs"][2][0] += 1
+Path("w_agg_edited.json").write_text(json.dumps(w3))
+rejects("check_witness: edited per_tensor witness", lambda: zpoq.check_witness("p_agg_each.json", "w_agg_edited.json", allow_dev=True))
+rejects("per_tensor without hashed inputs", lambda: zpoq.gen_settings("x.json", input_hash_mode="per_tensor"))
+rejects("unknown input_hash_mode", lambda: zpoq.gen_settings("x.json", input_hash_mode="each", **hashed))
+bad_s = json.loads(Path(s_each).read_text())
+bad_s["run_args"]["input_hash_mode"] = "each"
+Path("s_bad_mode.json").write_text(json.dumps(bad_s))
+rejects("unknown input_hash_mode in settings.json", lambda: zpoq.setup("agg.zpoq", "s_bad_mode.json", "x.json"))
+bad_s["run_args"]["input_hash_mode"] = "combined"
+Path("s_explicit.json").write_text(json.dumps(bad_s))
+zpoq.setup("agg.zpoq", "s_explicit.json", "vk_explicit.json")
+check("explicit \"combined\" gives the same vk as leaving it out",
+      Path("vk_explicit.json").read_text() == Path("vk_agg_comb.json").read_text())
+
+# examples/sample_proof was made before input_hash_mode existed.
+sample = ROOT / "examples" / "sample_proof"
+old = zpoq.verify(sample / "proof.json", sample / "vk.json")
+swit = json.loads((sample / "witness.json").read_text())
+now = zpoq.mock(sample / "network.zpoq", sample / "settings.json", sample / "input.json", salt=swit["salt"])
+check("older proof (made before input_hash_mode) still verifies; same public values today", old == now)
+
 # --- visibility modes (fixed point) and float mode -----------------------------
 for mode in ["private", "public", "hashed"]:
     s = zpoq.gen_settings(f"s_{mode}.json", input_visibility=mode, output_visibility=mode, param_visibility=mode)
@@ -282,7 +377,6 @@ if len(sys.argv) > 1:
 
     # Change one byte of a committed value (the architecture hash) inside the
     # receipt's journal, and fix up nothing else.
-    import struct
     receipt = bytearray.fromhex(proof["receipt"])
     target = bytes.fromhex(v["arch_hash"])
     i = receipt.find(target)

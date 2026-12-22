@@ -7,6 +7,14 @@ them up).
 
 ## Unreleased
 
+- `input_hash_mode: "per_tensor"` (`run_args`, `gen-settings
+  --input-hash-mode`, Python `input_hash_mode=`): hashed inputs are published
+  as one hash per input tensor, so that each can be compared with the output
+  hash of another proof (README, "Hashes"). The mode is committed in the
+  journal and the vk. Such journals have version 4. The default, `combined`, is
+  unchanged: same hashes, and the same version 3 journals and vk format. The
+  guest program changed, so its image ID did too: make new vks for proofs made
+  with this version. Earlier proofs still verify against their own vks.
 - `verify` checks the vk itself: its format version (`zpoq_vk_version`, 3)
   and hash algorithm (`sha256`), with clear errors.
 - `verify` reports a different program plainly: when the proof file's

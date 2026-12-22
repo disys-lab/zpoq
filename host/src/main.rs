@@ -7,7 +7,7 @@ use std::{fs, path::PathBuf, time::Instant};
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use clap::{Parser, Subcommand};
-use zpoq_core::{circuit, hash_params, hash_tensors, Witness, WITNESS_MAGIC, split_model, CTensor, Committed, Journal, Param, ProveInput, Quant, Settings, TensorVals, Vis, HASH_ALG, JOURNAL_VERSION};
+use zpoq_core::{circuit, hash_each_tensor, hash_params, hash_tensors, InputHashes, Witness, WITNESS_MAGIC, split_model, CTensor, Committed, Journal, Param, ProveInput, Quant, Settings, TensorVals, Vis, HASH_ALG};
 use zpoq_methods::{ZPOQ_GUEST_ELF, ZPOQ_GUEST_ID};
 use risc0_zkvm::{default_executor, default_prover, Digest, ExecutorEnv, InnerReceipt, ProverOpts, Receipt, VerifierContext};
 use serde_json::{json, Value};
@@ -31,6 +31,11 @@ enum Cmd {
         output_visibility: String,
         #[arg(long, default_value = "private")]
         param_visibility: String,
+        /// With hashed inputs: "combined" (default) publishes one hash over all
+        /// input tensors; "per_tensor" one hash for each, so that each can be
+        /// matched with another proof's output hash.
+        #[arg(long, default_value = "combined")]
+        input_hash_mode: String,
         /// Fixed-point scale of the inputs: values are stored as round(x * 2^scale). ezkl's default is 7.
         #[arg(long, default_value_t = 7)]
         input_scale: i32,
@@ -224,7 +229,21 @@ fn ezkl_vis(v: Vis) -> Value {
         Vis::Private => json!("Private"),
         Vis::Public => json!("Public"),
         Vis::Fixed => json!("Fixed"),
-        Vis::Hashed => json!({"Hashed": {"hash_is_public": true, "outlets": []}}),
+        Vis::Hashed | Vis::HashedPerTensor => json!({"Hashed": {"hash_is_public": true, "outlets": []}}),
+    }
+}
+
+/// Applies `input_hash_mode` ("combined", the default when absent, or
+/// "per_tensor") to the input visibility.
+fn with_hash_mode(input: Vis, mode: Option<&Value>) -> Result<Vis> {
+    match mode {
+        None | Some(Value::Null) => Ok(input),
+        Some(Value::String(m)) if m == "combined" => Ok(input),
+        Some(Value::String(m)) if m == "per_tensor" => {
+            ensure!(input == Vis::Hashed, "input_hash_mode \"per_tensor\" needs input_visibility \"hashed\"");
+            Ok(Vis::HashedPerTensor)
+        }
+        Some(other) => bail!("input_hash_mode must be \"combined\" or \"per_tensor\", not {other}"),
     }
 }
 
@@ -238,7 +257,7 @@ fn read_settings(path: &PathBuf) -> Result<(Settings, Option<Quant>)> {
         }
     };
     let s = Settings {
-        input_visibility: get("input_visibility")?,
+        input_visibility: with_hash_mode(get("input_visibility")?, ra.get("input_hash_mode"))?,
         output_visibility: get("output_visibility")?,
         param_visibility: get("param_visibility")?,
     };
@@ -281,12 +300,30 @@ fn quant_json(q: &Option<Quant>) -> Value {
     }
 }
 
+/// `input_hash_mode` appears only when it is "per_tensor", so everything made
+/// with the default mode reads as it did before the setting existed.
 fn settings_json(s: &Settings) -> Value {
-    json!({
+    let mut v = json!({
         "input_visibility": s.input_visibility.canonical(),
         "output_visibility": s.output_visibility.canonical(),
         "param_visibility": s.param_visibility.canonical(),
-    })
+    });
+    if s.input_visibility == Vis::HashedPerTensor {
+        v["input_hash_mode"] = json!("per_tensor");
+    }
+    v
+}
+
+fn hashes_json(hs: &[zpoq_core::Hash]) -> Value {
+    json!(hs.iter().map(hex::encode).collect::<Vec<_>>())
+}
+
+/// A hex string, or a list of them in per-tensor mode.
+fn input_hashes_json(h: &InputHashes) -> Value {
+    match h {
+        InputHashes::Combined(h) => json!(hex::encode(h)),
+        InputHashes::PerTensor(hs) => hashes_json(hs),
+    }
 }
 
 /// Reads ezkl's input.json: {"input_data": [[...], ...]}.
@@ -379,13 +416,13 @@ fn witness_json(w: &Witness, model_bytes: &[u8], pi: &ProveInput) -> Value {
         "input_data": pi.inputs,
         "inputs": iv, "input_scales": isc, "input_dims": idims,
         "outputs": ov, "output_scales": osc, "output_dims": odims,
-        "processed_inputs": {"sha256": h(&w.processed_inputs)},
+        "processed_inputs": {"sha256": input_hashes_json(&w.processed_inputs)},
         "processed_params": {"sha256": h(&w.processed_params)},
         "processed_outputs": {"sha256": h(&w.processed_outputs)},
         "pretty_elements": {
             "rescaled_inputs": ir,
             "rescaled_outputs": or,
-            "processed_inputs": h(&w.processed_inputs),
+            "processed_inputs": input_hashes_json(&w.processed_inputs),
             "processed_params": h(&w.processed_params),
             "processed_outputs": h(&w.processed_outputs),
         },
@@ -462,6 +499,7 @@ fn tensors_json(c: &Committed<Vec<CTensor>>) -> Value {
     match c {
         Committed::Hidden => json!("hidden"),
         Committed::Hash(h) => json!({"sha256": hex::encode(h)}),
+        Committed::Hashes(hs) => json!({"sha256": hashes_json(hs)}),
         Committed::Values(ts) => json!(ts
             .iter()
             .map(|t| match &t.vals {
@@ -481,6 +519,7 @@ fn params_json(c: &Committed<Vec<Param>>) -> Value {
     match c {
         Committed::Hidden => json!("hidden"),
         Committed::Hash(h) => json!({"sha256": hex::encode(h)}),
+        Committed::Hashes(hs) => json!({"sha256": hashes_json(hs)}),
         Committed::Values(ps) => json!(ps
             .iter()
             .map(|p| json!({"name": p.name, "data_type": p.data_type, "dims": p.dims, "data_hex": hex::encode(&p.data)}))
@@ -532,6 +571,7 @@ fn main() -> Result<()> {
             input_visibility,
             output_visibility,
             param_visibility,
+            input_hash_mode,
             input_scale,
             param_scale,
             scale_rebase_multiplier,
@@ -539,7 +579,7 @@ fn main() -> Result<()> {
             float,
         } => {
             let s = Settings {
-                input_visibility: parse_vis(&json!(input_visibility), "input_visibility")?,
+                input_visibility: with_hash_mode(parse_vis(&json!(input_visibility), "input_visibility")?, Some(&json!(input_hash_mode)))?,
                 output_visibility: parse_vis(&json!(output_visibility), "output_visibility")?,
                 param_visibility: parse_vis(&json!(param_visibility), "param_visibility")?,
             };
@@ -550,6 +590,9 @@ fn main() -> Result<()> {
                 "output_visibility": ezkl_vis(s.output_visibility),
                 "param_visibility": ezkl_vis(s.param_visibility),
             });
+            if s.input_visibility == Vis::HashedPerTensor {
+                ra["input_hash_mode"] = json!("per_tensor");
+            }
             if !float {
                 let q = Quant { input_scale, param_scale, scale_rebase_multiplier, rebase_scale };
                 q.validate().map_err(|e| anyhow!(e))?;
@@ -722,23 +765,40 @@ fn main() -> Result<()> {
                 checks.push(json!({"item": item, "ok": pass, "detail": detail}));
             };
             // The witness file agrees with itself (values vs their hashes).
-            let hi = hex::encode(hash_tensors(&ins, salt.as_deref()));
+            let hi = input_hashes_json(&if w["settings"]["input_hash_mode"] == "per_tensor" {
+                InputHashes::PerTensor(hash_each_tensor(&ins, salt.as_deref()))
+            } else {
+                InputHashes::Combined(hash_tensors(&ins, salt.as_deref()))
+            });
             let ho = hex::encode(hash_tensors(&outs, salt.as_deref()));
-            check("witness inputs hash", hi == wh("processed_inputs"), format!("sha256 of the listed inputs = {hi}"));
+            check("witness inputs hash", hi == w["processed_inputs"]["sha256"], format!("sha256 of the listed inputs = {hi}"));
             check("witness outputs hash", ho == wh("processed_outputs"), format!("sha256 of the listed outputs = {ho}"));
             // The proof against the witness.
             check("settings", settings_json(&j.settings) == w["settings"], "visibility settings".into());
             check("scales", quant_json(&j.quant) == w["quant"], "scale settings".into());
             check("architecture", hex::encode(j.arch_hash) == w["arch_hash"].as_str().unwrap_or(""), hex::encode(j.arch_hash));
-            for (item, c, mine, my_hash) in [("inputs", &j.inputs, &ins, hi.clone()), ("outputs", &j.outputs, &outs, ho.clone())] {
+            for (item, c, mine) in [("inputs", &j.inputs, &ins), ("outputs", &j.outputs, &outs)] {
                 match c {
                     Committed::Hidden => check(item, true, "private: not in the proof, nothing to compare".into()),
-                    Committed::Hash(h) => check(item, hex::encode(h) == my_hash, format!("proof commits sha256 {}; witness values hash to {my_hash}", hex::encode(h))),
+                    Committed::Hash(h) => {
+                        let my_hash = hex::encode(hash_tensors(mine, salt.as_deref()));
+                        check(item, hex::encode(h) == my_hash, format!("proof commits sha256 {}; witness values hash to {my_hash}", hex::encode(h)))
+                    }
+                    Committed::Hashes(hs) => {
+                        let my_hashes = hash_each_tensor(mine, salt.as_deref());
+                        let differ: Vec<usize> = (0..hs.len().max(my_hashes.len())).filter(|i| hs.get(*i) != my_hashes.get(*i)).collect();
+                        check(item, differ.is_empty(), if differ.is_empty() {
+                            format!("proof commits sha256 {}, equal to the witness values' hashes", hashes_json(hs))
+                        } else {
+                            format!("tensors {differ:?} (counting from 0) differ: proof commits sha256 {}; witness values hash to {}", hashes_json(hs), hashes_json(&my_hashes))
+                        })
+                    }
                     Committed::Values(v) => check(item, v == mine, "public values equal to the witness's".into()),
                 }
             }
             match &j.params {
                 Committed::Hidden => check("params", true, "private: not in the proof, nothing to compare".into()),
+                Committed::Hashes(_) => check("params", false, "unexpected per-tensor hashes".into()),
                 Committed::Hash(h) => check("params", hex::encode(h) == wh("processed_params"), format!("proof commits sha256 {}", hex::encode(h))),
                 Committed::Values(v) => {
                     let hp = hex::encode(hash_params(v));
@@ -795,7 +855,7 @@ fn main() -> Result<()> {
             // 2. The statement: read from the verified journal, never from the
             //    proof file's "public" field.
             let j: Journal = postcard::from_bytes(&receipt.journal.bytes).context("decoding journal")?;
-            ensure!(j.version == JOURNAL_VERSION, "unsupported journal version {}", j.version);
+            ensure!(j.version == j.settings.journal_version(), "unsupported journal version {}", j.version);
             ensure!(j.hash_alg == HASH_ALG, "unexpected hash algorithm {}", j.hash_alg);
             ensure!(settings_json(&j.settings) == k["settings"], "settings in the proof do not match the vk");
             ensure!(quant_json(&j.quant) == k["quant"], "scale settings in the proof do not match the vk");

@@ -211,6 +211,7 @@ The proof always makes public:
   `rebase_scale`), or null in float mode; ezkl's verifying key fixes them too
 - the architecture hash
 - the hash algorithm (`sha256`) and a format version
+- `input_hash_mode`, if it is `per_tensor`
 
 and then, per setting:
 
@@ -218,7 +219,7 @@ and then, per setting:
 |---|---|---|
 | `private` | nothing | nothing ("some weights for this architecture", as in ezkl) |
 | `public` | the values (fixed point: the integers, their scale, and value / 2^scale) | the weights |
-| `hashed` (`hashed/public`) | SHA-256 | SHA-256 |
+| `hashed` (`hashed/public`) | SHA-256: one over all inputs (or one per input, see "Per-input hashes") and one over all outputs | SHA-256 |
 | `fixed` | not allowed | SHA-256, which the vk pins |
 
 Everything else stays with the prover: private values, intermediate
@@ -232,7 +233,8 @@ activations, scales and shapes, and the original of anything hashed.
    SHA-256 (`hash_alg`);
 2. the STARK is valid for the image ID in `vk.json` (dev-mode proofs are refused);
 3. the journal's version and hash algorithm are the expected ones;
-4. the journal's visibility settings and scale settings equal the vk's;
+4. the journal's visibility settings (with `input_hash_mode`) and scale
+   settings equal the vk's;
 5. the architecture hash equals the vk's;
 6. with `fixed` params, the weights hash equals the vk's.
 
@@ -284,6 +286,29 @@ Hashed inputs and outputs can take a salt (`--salt <hex>`), so a hash of a value
 from a small set (a label, a short input) cannot be guessed. ezkl does not
 salt, so it is off by default.
 
+**Per-input hashes (`input_hash_mode`).** By default (`"combined"`), hashed
+inputs give one hash over all input tensors. With `"input_hash_mode":
+"per_tensor"` in `run_args` (`gen-settings --input-hash-mode per_tensor`,
+Python `input_hash_mode="per_tensor"`; requires `hashed` inputs), the proof
+publishes one hash per input instead, in the order of the ONNX graph's inputs:
+`"inputs": {"sha256": ["...", "..."]}`. Each is the tensor hash above of a list
+holding only that input (count 1), with the same salt.
+
+This lets proofs be chained or arranged in a tree without revealing values: if
+a proof has a single, hashed output, that output's hash equals the hash of the
+same tensor as an input of the next proof. For the hashes to match, both must
+have the same salt, shape and scale. `verify` checks one proof at a time;
+comparing the hashes of linked proofs is up to the caller.
+
+- The mode is committed in the proof and in the vk, so a proof made in one mode
+  is refused by a vk for the other. These journals have version 4; in the
+  default mode, journals keep version 3 and are unchanged.
+- Outputs are always hashed together, so a proof with several outputs gives one
+  hash that covers all of them.
+- With a shared salt, equal tensors have equal hashes, so anyone can see where
+  the same tensor is used, within a proof and across proofs. Use a random salt,
+  and a new one for each run.
+
 ## Usage
 
 ### Python (ezkl-style)
@@ -311,7 +336,7 @@ zpoq.verify("proof.json", "vk.json")                       # returns the public 
 
 ```
 zpoq gen-settings --settings settings.json --input-visibility private --output-visibility public --param-visibility hashed \
-                  [--input-scale 7] [--param-scale 7] [--scale-rebase-multiplier 1] [--rebase-scale N] [--float]
+                  [--input-scale 7] [--param-scale 7] [--scale-rebase-multiplier 1] [--rebase-scale N] [--float] [--input-hash-mode per_tensor]
 zpoq compile-circuit --model network.onnx --settings settings.json --compiled network.zpoq [--input input.json]
 zpoq gen-witness --model network.zpoq --settings settings.json --input input.json --witness witness.json [--salt HEX]
 zpoq mock     --model network.zpoq --settings settings.json --input input.json   # public values only; --native for a quick native run
