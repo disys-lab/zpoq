@@ -305,6 +305,8 @@ comparing the hashes of linked proofs is up to the caller.
   default mode, journals keep version 3 and are unchanged.
 - Outputs are always hashed together, so a proof with several outputs gives one
   hash that covers all of them.
+- Inputs are read as 32-bit floats, so hashes may not match if an output's
+  integer (value * 2^scale) is larger than 2^24, because it can be rounded.
 - With a shared salt, equal tensors have equal hashes, so anyone can see where
   the same tensor is used, within a proof and across proofs. Use a random salt,
   and a new one for each run.
