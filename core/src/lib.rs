@@ -18,8 +18,9 @@ pub use quant::Quant;
 /// Version 2 adds fixed-point tensors and the scale settings; version 3 makes
 /// fixed-point proofs commit to the compiled circuit's hashes.
 pub const JOURNAL_VERSION: u32 = 3;
-/// Version of a journal that commits one hash per input tensor. Every other
-/// journal keeps `JOURNAL_VERSION` and its exact encoding.
+/// Version of a journal that commits one hash per input tensor, per output
+/// tensor, or both. Every other journal keeps `JOURNAL_VERSION` and its exact
+/// encoding.
 pub const JOURNAL_VERSION_PER_TENSOR: u32 = 4;
 pub const HASH_ALG: &str = "sha256";
 
@@ -37,9 +38,10 @@ pub enum Vis {
     Public,
     Hashed,
     Fixed,
-    /// `Hashed` with `input_hash_mode: "per_tensor"`: one hash per tensor
-    /// instead of one over all of them. Inputs only. Last, so that the
-    /// encoding of the other modes is unchanged.
+    /// `Hashed` with `input_hash_mode` or `output_hash_mode` "per_tensor":
+    /// one hash per tensor instead of one over all of them. Inputs and
+    /// outputs only, not params. Last, so that the encoding of the other
+    /// modes is unchanged.
     HashedPerTensor,
 }
 
@@ -69,17 +71,18 @@ impl Settings {
         if self.input_visibility == Vis::Fixed || self.output_visibility == Vis::Fixed {
             return Err("\"fixed\" is only allowed for param_visibility, as in ezkl".into());
         }
-        if self.output_visibility == Vis::HashedPerTensor || self.param_visibility == Vis::HashedPerTensor {
-            return Err("per-tensor hashing is only supported for inputs".into());
+        if self.param_visibility == Vis::HashedPerTensor {
+            return Err("per-tensor hashing is only supported for inputs and outputs".into());
         }
         Ok(())
     }
 
     /// The journal version a proof with these settings has.
     pub fn journal_version(&self) -> u32 {
-        match self.input_visibility {
-            Vis::HashedPerTensor => JOURNAL_VERSION_PER_TENSOR,
-            _ => JOURNAL_VERSION,
+        if self.input_visibility == Vis::HashedPerTensor || self.output_visibility == Vis::HashedPerTensor {
+            JOURNAL_VERSION_PER_TENSOR
+        } else {
+            JOURNAL_VERSION
         }
     }
 }
@@ -174,19 +177,23 @@ pub struct Witness {
     pub outputs: Vec<CTensor>,
     /// SHA-256 of each group, computed whatever the visibility (with the salt
     /// for inputs and outputs, as hashed mode does).
-    pub processed_inputs: InputHashes,
-    pub processed_outputs: Hash,
+    pub processed_inputs: TensorHashes,
+    pub processed_outputs: TensorHashes,
     pub processed_params: Hash,
     pub journal: Journal,
 }
 
-/// The hashes of a proof's inputs: one over all of them, or one per tensor
-/// (`input_hash_mode`), in the order of the ONNX graph's inputs.
+/// The hashes of a proof's inputs or outputs: one over all of them, or one per
+/// tensor (`input_hash_mode` / `output_hash_mode`), in the order of the ONNX
+/// graph's inputs or outputs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum InputHashes {
+pub enum TensorHashes {
     Combined(Hash),
     PerTensor(Vec<Hash>),
 }
+
+/// The name this type had when only inputs could be hashed per tensor.
+pub type InputHashes = TensorHashes;
 
 /// A committed value: nothing, a hash, or the values themselves.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -194,8 +201,8 @@ pub enum Committed<T> {
     Hidden,
     Hash(Hash),
     Values(T),
-    /// One hash per tensor (inputs only). Last, so that the encoding of the
-    /// other variants is unchanged.
+    /// One hash per tensor (inputs or outputs). Last, so that the encoding of
+    /// the other variants is unchanged.
     Hashes(Vec<Hash>),
 }
 
@@ -577,23 +584,24 @@ pub fn execute_full(input: &ProveInput, mark: &mut dyn FnMut(&str)) -> Result<Wi
     let s = &input.settings;
     let need = |v: Vis| input.witness || matches!(v, Vis::Hashed | Vis::Fixed);
     let processed_params = if need(s.param_visibility) { hash_params(&model_params) } else { [0; 32] };
-    let processed_inputs = match s.input_visibility {
-        Vis::HashedPerTensor => InputHashes::PerTensor(hash_each_tensor(&ins, salt)),
-        v if need(v) => InputHashes::Combined(hash_tensors(&ins, salt)),
-        _ => InputHashes::Combined([0; 32]),
+    let group = |v: Vis, t: &[CTensor]| match v {
+        Vis::HashedPerTensor => TensorHashes::PerTensor(hash_each_tensor(t, salt)),
+        v if need(v) => TensorHashes::Combined(hash_tensors(t, salt)),
+        _ => TensorHashes::Combined([0; 32]),
     };
-    let processed_outputs = if need(s.output_visibility) { hash_tensors(&outs, salt) } else { [0; 32] };
+    let processed_inputs = group(s.input_visibility, &ins);
+    let processed_outputs = group(s.output_visibility, &outs);
     let params = match input.settings.param_visibility {
         Vis::Private => Committed::Hidden,
         Vis::Public => Committed::Values(model_params),
         Vis::Hashed | Vis::Fixed => Committed::Hash(processed_params),
         Vis::HashedPerTensor => unreachable!("rejected by validate"),
     };
-    let commit = |v: Vis, t: &Vec<CTensor>, h: &InputHashes| match (v, h) {
+    let commit = |v: Vis, t: &Vec<CTensor>, h: &TensorHashes| match (v, h) {
         (Vis::Private, _) => Committed::Hidden,
         (Vis::Public, _) => Committed::Values(t.clone()),
-        (Vis::Hashed, InputHashes::Combined(h)) => Committed::Hash(*h),
-        (Vis::HashedPerTensor, InputHashes::PerTensor(hs)) => Committed::Hashes(hs.clone()),
+        (Vis::Hashed, TensorHashes::Combined(h)) => Committed::Hash(*h),
+        (Vis::HashedPerTensor, TensorHashes::PerTensor(hs)) => Committed::Hashes(hs.clone()),
         _ => unreachable!("rejected by validate"),
     };
 
@@ -605,7 +613,7 @@ pub fn execute_full(input: &ProveInput, mark: &mut dyn FnMut(&str)) -> Result<Wi
         quant: input.quant,
         params,
         inputs: commit(input.settings.input_visibility, &ins, &processed_inputs),
-        outputs: commit(input.settings.output_visibility, &outs, &InputHashes::Combined(processed_outputs)),
+        outputs: commit(input.settings.output_visibility, &outs, &processed_outputs),
     };
     mark("commitments");
     // Outside witness mode only the journal is used; skip carrying the values.

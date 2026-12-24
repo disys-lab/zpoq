@@ -76,7 +76,7 @@ def gen_settings(settings_path="settings.json", input_visibility="private",
                  output_visibility="public", param_visibility="private",
                  input_scale: int = 7, param_scale: int = 7, scale_rebase_multiplier: int = 1,
                  rebase_scale: int | None = None, float_mode: bool = False,
-                 input_hash_mode: str = "combined") -> str:
+                 input_hash_mode: str = "combined", output_hash_mode: str = "combined") -> str:
     """Write an ezkl-format settings.json.
 
     Visibilities: "private", "public", "hashed" (or "hashed/public"), and
@@ -88,7 +88,12 @@ def gen_settings(settings_path="settings.json", input_visibility="private",
     input tensor instead of one over all of them: public["inputs"]["sha256"]
     is then a list, in the order of the ONNX graph's inputs. Each entry equals
     the output hash of a proof whose only output is that tensor, if both use
-    the same salt, so proofs can be chained by comparing hashes."""
+    the same salt, so proofs can be chained by comparing hashes.
+
+    output_hash_mode="per_tensor" (with hashed outputs) does the same for the
+    outputs: public["outputs"]["sha256"] is a list, one hash per output in the
+    order of the ONNX graph's outputs, each equal to the per-tensor input hash
+    of the same tensor (same shape, scale and salt) in another proof."""
     args = ["gen-settings", "--settings", settings_path,
             "--input-visibility", input_visibility,
             "--output-visibility", output_visibility,
@@ -99,6 +104,8 @@ def gen_settings(settings_path="settings.json", input_visibility="private",
         args += ["--rebase-scale", str(rebase_scale)]
     if input_hash_mode != "combined":
         args += ["--input-hash-mode", input_hash_mode]
+    if output_hash_mode != "combined":
+        args += ["--output-hash-mode", output_hash_mode]
     if float_mode:
         args.append("--float")
     _run(*args)

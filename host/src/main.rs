@@ -7,7 +7,7 @@ use std::{fs, path::PathBuf, time::Instant};
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use clap::{Parser, Subcommand};
-use zpoq_core::{circuit, hash_each_tensor, hash_params, hash_tensors, InputHashes, Witness, WITNESS_MAGIC, split_model, CTensor, Committed, Journal, Param, ProveInput, Quant, Settings, TensorVals, Vis, HASH_ALG};
+use zpoq_core::{circuit, hash_each_tensor, hash_params, hash_tensors, TensorHashes, Witness, WITNESS_MAGIC, split_model, CTensor, Committed, Journal, Param, ProveInput, Quant, Settings, TensorVals, Vis, HASH_ALG};
 use zpoq_methods::{ZPOQ_GUEST_ELF, ZPOQ_GUEST_ID};
 use risc0_zkvm::{default_executor, default_prover, Digest, ExecutorEnv, InnerReceipt, ProverOpts, Receipt, VerifierContext};
 use serde_json::{json, Value};
@@ -36,6 +36,11 @@ enum Cmd {
         /// matched with another proof's output hash.
         #[arg(long, default_value = "combined")]
         input_hash_mode: String,
+        /// With hashed outputs: "combined" (default) publishes one hash over all
+        /// output tensors; "per_tensor" one hash for each, so that each can be
+        /// matched with another proof's input hash.
+        #[arg(long, default_value = "combined")]
+        output_hash_mode: String,
         /// Fixed-point scale of the inputs: values are stored as round(x * 2^scale). ezkl's default is 7.
         #[arg(long, default_value_t = 7)]
         input_scale: i32,
@@ -233,17 +238,18 @@ fn ezkl_vis(v: Vis) -> Value {
     }
 }
 
-/// Applies `input_hash_mode` ("combined", the default when absent, or
-/// "per_tensor") to the input visibility.
-fn with_hash_mode(input: Vis, mode: Option<&Value>) -> Result<Vis> {
+/// Applies `input_hash_mode` or `output_hash_mode` ("combined", the default
+/// when absent, or "per_tensor") to the visibility of that group; `group` is
+/// "input" or "output".
+fn with_hash_mode(group: &str, vis: Vis, mode: Option<&Value>) -> Result<Vis> {
     match mode {
-        None | Some(Value::Null) => Ok(input),
-        Some(Value::String(m)) if m == "combined" => Ok(input),
+        None | Some(Value::Null) => Ok(vis),
+        Some(Value::String(m)) if m == "combined" => Ok(vis),
         Some(Value::String(m)) if m == "per_tensor" => {
-            ensure!(input == Vis::Hashed, "input_hash_mode \"per_tensor\" needs input_visibility \"hashed\"");
+            ensure!(vis == Vis::Hashed, "{group}_hash_mode \"per_tensor\" needs {group}_visibility \"hashed\"");
             Ok(Vis::HashedPerTensor)
         }
-        Some(other) => bail!("input_hash_mode must be \"combined\" or \"per_tensor\", not {other}"),
+        Some(other) => bail!("{group}_hash_mode must be \"combined\" or \"per_tensor\", not {other}"),
     }
 }
 
@@ -257,8 +263,8 @@ fn read_settings(path: &PathBuf) -> Result<(Settings, Option<Quant>)> {
         }
     };
     let s = Settings {
-        input_visibility: with_hash_mode(get("input_visibility")?, ra.get("input_hash_mode"))?,
-        output_visibility: get("output_visibility")?,
+        input_visibility: with_hash_mode("input", get("input_visibility")?, ra.get("input_hash_mode"))?,
+        output_visibility: with_hash_mode("output", get("output_visibility")?, ra.get("output_hash_mode"))?,
         param_visibility: get("param_visibility")?,
     };
     s.validate().map_err(|e| anyhow!(e))?;
@@ -300,8 +306,9 @@ fn quant_json(q: &Option<Quant>) -> Value {
     }
 }
 
-/// `input_hash_mode` appears only when it is "per_tensor", so everything made
-/// with the default mode reads as it did before the setting existed.
+/// `input_hash_mode` and `output_hash_mode` appear only when they are
+/// "per_tensor", so everything made with the default mode reads as it did
+/// before the settings existed.
 fn settings_json(s: &Settings) -> Value {
     let mut v = json!({
         "input_visibility": s.input_visibility.canonical(),
@@ -311,6 +318,9 @@ fn settings_json(s: &Settings) -> Value {
     if s.input_visibility == Vis::HashedPerTensor {
         v["input_hash_mode"] = json!("per_tensor");
     }
+    if s.output_visibility == Vis::HashedPerTensor {
+        v["output_hash_mode"] = json!("per_tensor");
+    }
     v
 }
 
@@ -319,10 +329,10 @@ fn hashes_json(hs: &[zpoq_core::Hash]) -> Value {
 }
 
 /// A hex string, or a list of them in per-tensor mode.
-fn input_hashes_json(h: &InputHashes) -> Value {
+fn tensor_hashes_json(h: &TensorHashes) -> Value {
     match h {
-        InputHashes::Combined(h) => json!(hex::encode(h)),
-        InputHashes::PerTensor(hs) => hashes_json(hs),
+        TensorHashes::Combined(h) => json!(hex::encode(h)),
+        TensorHashes::PerTensor(hs) => hashes_json(hs),
     }
 }
 
@@ -416,15 +426,15 @@ fn witness_json(w: &Witness, model_bytes: &[u8], pi: &ProveInput) -> Value {
         "input_data": pi.inputs,
         "inputs": iv, "input_scales": isc, "input_dims": idims,
         "outputs": ov, "output_scales": osc, "output_dims": odims,
-        "processed_inputs": {"sha256": input_hashes_json(&w.processed_inputs)},
+        "processed_inputs": {"sha256": tensor_hashes_json(&w.processed_inputs)},
         "processed_params": {"sha256": h(&w.processed_params)},
-        "processed_outputs": {"sha256": h(&w.processed_outputs)},
+        "processed_outputs": {"sha256": tensor_hashes_json(&w.processed_outputs)},
         "pretty_elements": {
             "rescaled_inputs": ir,
             "rescaled_outputs": or,
-            "processed_inputs": input_hashes_json(&w.processed_inputs),
+            "processed_inputs": tensor_hashes_json(&w.processed_inputs),
             "processed_params": h(&w.processed_params),
-            "processed_outputs": h(&w.processed_outputs),
+            "processed_outputs": tensor_hashes_json(&w.processed_outputs),
         },
         "arch_hash": hex::encode(w.journal.arch_hash),
         "public": journal_json(&w.journal),
@@ -540,6 +550,13 @@ fn journal_json(j: &Journal) -> Value {
     })
 }
 
+/// Smallest segment size (2^po2 cycles) that a succinct receipt can lift
+/// (risc0-circuit-recursion 4.2 `MIN_LIFT_PO2`).
+const MIN_LIFT_PO2: u32 = 14;
+/// Largest segment size RISC Zero proves (risc0-zkp `MAX_CYCLES_PO2` is 24,
+/// exclusive).
+const MAX_SEGMENT_PO2: u32 = 23;
+
 /// Version of the vk format written by `setup` and accepted by `verify`.
 const VK_VERSION: u64 = 3;
 
@@ -572,6 +589,7 @@ fn main() -> Result<()> {
             output_visibility,
             param_visibility,
             input_hash_mode,
+            output_hash_mode,
             input_scale,
             param_scale,
             scale_rebase_multiplier,
@@ -579,8 +597,8 @@ fn main() -> Result<()> {
             float,
         } => {
             let s = Settings {
-                input_visibility: with_hash_mode(parse_vis(&json!(input_visibility), "input_visibility")?, Some(&json!(input_hash_mode)))?,
-                output_visibility: parse_vis(&json!(output_visibility), "output_visibility")?,
+                input_visibility: with_hash_mode("input", parse_vis(&json!(input_visibility), "input_visibility")?, Some(&json!(input_hash_mode)))?,
+                output_visibility: with_hash_mode("output", parse_vis(&json!(output_visibility), "output_visibility")?, Some(&json!(output_hash_mode)))?,
                 param_visibility: parse_vis(&json!(param_visibility), "param_visibility")?,
             };
             s.validate().map_err(|e| anyhow!(e))?;
@@ -592,6 +610,9 @@ fn main() -> Result<()> {
             });
             if s.input_visibility == Vis::HashedPerTensor {
                 ra["input_hash_mode"] = json!("per_tensor");
+            }
+            if s.output_visibility == Vis::HashedPerTensor {
+                ra["output_hash_mode"] = json!("per_tensor");
             }
             if !float {
                 let q = Quant { input_scale, param_scale, scale_rebase_multiplier, rebase_scale };
@@ -706,7 +727,27 @@ fn main() -> Result<()> {
                 "composite" => ProverOpts::composite(),
                 other => bail!("--receipt must be succinct or composite, not {other:?}"),
             };
-            let info = default_prover().prove_with_opts(guest_env(&pi, Some(segment_po2))?, ZPOQ_GUEST_ELF, &opts)?;
+            // RISC Zero may end a run with a segment as small as 2^13 cycles
+            // (risc0-zkp MIN_CYCLES_PO2), but succinct receipts can only lift
+            // segments of 2^14 or more (risc0-circuit-recursion MIN_LIFT_PO2), so
+            // a run that spills just past a segment boundary cannot be proven.
+            // Only when proving fails is the run executed again to check for such
+            // a segment; then larger segments are used. Other errors are returned.
+            let mut po2 = segment_po2;
+            let info = loop {
+                match default_prover().prove_with_opts(guest_env(&pi, Some(po2))?, ZPOQ_GUEST_ELF, &opts) {
+                    Ok(info) => break info,
+                    Err(e) => {
+                        let session = default_executor().execute(guest_env(&pi, Some(po2))?, ZPOQ_GUEST_ELF)?;
+                        let tiny = session.segments.iter().any(|s| s.po2 < MIN_LIFT_PO2);
+                        if !(receipt == "succinct" && tiny && po2 < MAX_SEGMENT_PO2) {
+                            return Err(e);
+                        }
+                        eprintln!("a segment below 2^{MIN_LIFT_PO2} cycles cannot be lifted; retrying with --segment-po2 {}", po2 + 1);
+                        po2 += 1;
+                    }
+                }
+            };
             let secs = t.elapsed().as_secs_f64();
             let receipt = info.receipt;
             let journal: Journal = postcard::from_bytes(&receipt.journal.bytes).context("decoding journal")?;
@@ -765,14 +806,17 @@ fn main() -> Result<()> {
                 checks.push(json!({"item": item, "ok": pass, "detail": detail}));
             };
             // The witness file agrees with itself (values vs their hashes).
-            let hi = input_hashes_json(&if w["settings"]["input_hash_mode"] == "per_tensor" {
-                InputHashes::PerTensor(hash_each_tensor(&ins, salt.as_deref()))
-            } else {
-                InputHashes::Combined(hash_tensors(&ins, salt.as_deref()))
-            });
-            let ho = hex::encode(hash_tensors(&outs, salt.as_deref()));
+            let group_hashes = |mode: &Value, ts: &[CTensor]| {
+                tensor_hashes_json(&if mode == "per_tensor" {
+                    TensorHashes::PerTensor(hash_each_tensor(ts, salt.as_deref()))
+                } else {
+                    TensorHashes::Combined(hash_tensors(ts, salt.as_deref()))
+                })
+            };
+            let hi = group_hashes(&w["settings"]["input_hash_mode"], &ins);
+            let ho = group_hashes(&w["settings"]["output_hash_mode"], &outs);
             check("witness inputs hash", hi == w["processed_inputs"]["sha256"], format!("sha256 of the listed inputs = {hi}"));
-            check("witness outputs hash", ho == wh("processed_outputs"), format!("sha256 of the listed outputs = {ho}"));
+            check("witness outputs hash", ho == w["processed_outputs"]["sha256"], format!("sha256 of the listed outputs = {ho}"));
             // The proof against the witness.
             check("settings", settings_json(&j.settings) == w["settings"], "visibility settings".into());
             check("scales", quant_json(&j.quant) == w["quant"], "scale settings".into());

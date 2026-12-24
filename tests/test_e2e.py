@@ -276,6 +276,80 @@ zpoq.setup("agg.zpoq", "s_explicit.json", "vk_explicit.json")
 check("explicit \"combined\" gives the same vk as leaving it out",
       Path("vk_explicit.json").read_text() == Path("vk_agg_comb.json").read_text())
 
+# --- per-tensor output hashes (output_hash_mode) -------------------------------
+class Splitter(torch.nn.Module):
+    """One input, two outputs: a proof whose outputs feed two inputs of another."""
+    def __init__(self):
+        super().__init__()
+        self.a = torch.nn.Linear(4, 3)
+        self.b = torch.nn.Linear(4, 3)
+
+    def forward(self, x):
+        return self.a(x), self.b(x)
+
+
+torch.manual_seed(3)
+quiet_export(Splitter(), "split.onnx", "_.json", (torch.zeros(1, 4),))
+s_out_each = zpoq.gen_settings("s_out_each.json", output_hash_mode="per_tensor", **hashed)
+s_both_each = zpoq.gen_settings("s_both_each.json", input_hash_mode="per_tensor", output_hash_mode="per_tensor", **hashed)
+zpoq.compile_circuit("split.onnx", "split.zpoq", s_out_each)
+for name, s in (("each", s_out_each), ("comb", s_comb)):
+    zpoq.setup("split.zpoq", s, f"vk_split_{name}.json")
+    zpoq.gen_witness("input.json", "split.zpoq", f"w_split_{name}.json", settings=s, salt=salt)
+    zpoq.prove("split.zpoq", s, proof_path=f"p_split_{name}.json", witness=f"w_split_{name}.json")
+vs_each, vs_comb = (zpoq.verify(f"p_split_{n}.json", f"vk_split_{n}.json", allow_dev=True) for n in ("each", "comb"))
+ws = json.loads(Path("w_split_each.json").read_text())
+out_tensors = [(d, sc, v) for d, sc, v in zip(ws["output_dims"], ws["output_scales"], ws["outputs"])]
+out_each = vs_each["outputs"]["sha256"]
+check("output per_tensor: two output hashes, each the hash of that output alone, in order",
+      out_each == [tensor_hash([t], salt) for t in out_tensors])
+check("output per_tensor: the mode is public and in the vk; journal version 4",
+      vs_each["settings"]["output_hash_mode"] == "per_tensor" and vs_each["version"] == 4
+      and "input_hash_mode" not in vs_each["settings"]
+      and json.loads(Path("vk_split_each.json").read_text())["settings"] == vs_each["settings"])
+check("output combined (default): one hash over all outputs, journal version 3",
+      vs_comb["outputs"] == {"sha256": tensor_hash(out_tensors, salt)}
+      and "output_hash_mode" not in vs_comb["settings"] and vs_comb["version"] == 3)
+check("output per_tensor: same input and architecture hashes as combined",
+      vs_each["inputs"] == vs_comb["inputs"] and vs_each["arch_hash"] == vs_comb["arch_hash"])
+check("output per_tensor: same hashes from a native run",
+      zpoq.mock("split.zpoq", s_out_each, "input.json", salt=salt, native=True)["outputs"]["sha256"] == out_each)
+# Chain: the splitter's two outputs are the aggregator's first two inputs.
+chain_data = [[float(v) for v in o] for o in ws["pretty_elements"]["rescaled_outputs"]] + [nonce]
+Path("chain.json").write_text(json.dumps({"input_data": chain_data}))
+zpoq.setup("agg.zpoq", s_both_each, "vk_agg_both.json")
+zpoq.gen_witness("chain.json", "agg.zpoq", "w_agg_both.json", settings=s_both_each, salt=salt)
+zpoq.prove("agg.zpoq", s_both_each, proof_path="p_agg_both.json", witness="w_agg_both.json")
+v_both = zpoq.verify("p_agg_both.json", "vk_agg_both.json", allow_dev=True)
+check("output per_tensor: each output hash == the next proof's matching per-tensor input hash",
+      v_both["inputs"]["sha256"][:2] == out_each)
+check("inputs and outputs both per_tensor: one hash per tensor on each side, journal version 4",
+      len(v_both["inputs"]["sha256"]) == 3 and len(v_both["outputs"]["sha256"]) == 1 and v_both["version"] == 4
+      and v_both["settings"]["input_hash_mode"] == v_both["settings"]["output_hash_mode"] == "per_tensor")
+check("a single output: per-tensor list == [combined hash] for the same run",
+      zpoq.mock("agg.zpoq", s_both_each, "agg.json", salt=salt, native=True)["outputs"]["sha256"]
+      == [zpoq.mock("agg.zpoq", s_each, "agg.json", salt=salt, native=True)["outputs"]["sha256"]])
+rejects("output per_tensor proof against a combined vk", lambda: zpoq.verify("p_split_each.json", "vk_split_comb.json", allow_dev=True))
+rejects("output combined proof against a per_tensor vk", lambda: zpoq.verify("p_split_comb.json", "vk_split_each.json", allow_dev=True))
+check("check_witness: output per_tensor proof and witness",
+      zpoq.check_witness("p_split_each.json", "w_split_each.json", allow_dev=True)["consistent"])
+w4 = json.loads(Path("w_split_each.json").read_text())
+w4["outputs"][1][0] += 1
+Path("w_split_edited.json").write_text(json.dumps(w4))
+rejects("check_witness: edited output in a per_tensor witness",
+        lambda: zpoq.check_witness("p_split_each.json", "w_split_edited.json", allow_dev=True))
+rejects("output per_tensor without hashed outputs", lambda: zpoq.gen_settings("x.json", output_hash_mode="per_tensor"))
+rejects("unknown output_hash_mode", lambda: zpoq.gen_settings("x.json", output_hash_mode="each", **hashed))
+bad_o = json.loads(Path(s_out_each).read_text())
+bad_o["run_args"]["output_hash_mode"] = "each"
+Path("s_bad_out_mode.json").write_text(json.dumps(bad_o))
+rejects("unknown output_hash_mode in settings.json", lambda: zpoq.setup("split.zpoq", "s_bad_out_mode.json", "x.json"))
+bad_o["run_args"]["output_hash_mode"] = "combined"
+Path("s_out_explicit.json").write_text(json.dumps(bad_o))
+zpoq.setup("split.zpoq", "s_out_explicit.json", "vk_out_explicit.json")
+check("explicit output \"combined\" gives the same vk as leaving it out",
+      Path("vk_out_explicit.json").read_text() == Path("vk_split_comb.json").read_text())
+
 # examples/sample_proof was made before input_hash_mode existed.
 sample = ROOT / "examples" / "sample_proof"
 old = zpoq.verify(sample / "proof.json", sample / "vk.json")

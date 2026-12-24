@@ -211,7 +211,7 @@ The proof always makes public:
   `rebase_scale`), or null in float mode; ezkl's verifying key fixes them too
 - the architecture hash
 - the hash algorithm (`sha256`) and a format version
-- `input_hash_mode`, if it is `per_tensor`
+- `input_hash_mode` and `output_hash_mode`, each if it is `per_tensor`
 
 and then, per setting:
 
@@ -233,7 +233,7 @@ activations, scales and shapes, and the original of anything hashed.
    SHA-256 (`hash_alg`);
 2. the STARK is valid for the image ID in `vk.json` (dev-mode proofs are refused);
 3. the journal's version and hash algorithm are the expected ones;
-4. the journal's visibility settings (with `input_hash_mode`) and scale
+4. the journal's visibility settings (with the hash modes) and scale
    settings equal the vk's;
 5. the architecture hash equals the vk's;
 6. with `fixed` params, the weights hash equals the vk's.
@@ -286,7 +286,7 @@ Hashed inputs and outputs can take a salt (`--salt <hex>`), so a hash of a value
 from a small set (a label, a short input) cannot be guessed. ezkl does not
 salt, so it is off by default.
 
-**Per-input hashes (`input_hash_mode`).** By default (`"combined"`), hashed
+**Per-tensor hashes (`input_hash_mode`, `output_hash_mode`).** By default (`"combined"`), hashed
 inputs give one hash over all input tensors. With `"input_hash_mode":
 "per_tensor"` in `run_args` (`gen-settings --input-hash-mode per_tensor`,
 Python `input_hash_mode="per_tensor"`; requires `hashed` inputs), the proof
@@ -294,17 +294,24 @@ publishes one hash per input instead, in the order of the ONNX graph's inputs:
 `"inputs": {"sha256": ["...", "..."]}`. Each is the tensor hash above of a list
 holding only that input (count 1), with the same salt.
 
-This lets proofs be chained or arranged in a tree without revealing values: if
-a proof has a single, hashed output, that output's hash equals the hash of the
-same tensor as an input of the next proof. For the hashes to match, both must
+`"output_hash_mode": "per_tensor"` (`gen-settings --output-hash-mode
+per_tensor`, Python `output_hash_mode="per_tensor"`; requires `hashed`
+outputs) does the same for the outputs: `"outputs": {"sha256": ["...", ...]}`,
+one hash per output in the order of the ONNX graph's outputs. The two modes are
+independent and can be combined.
+
+This lets proofs be chained or arranged in a tree without revealing values: a
+per-tensor output hash of one proof equals the per-tensor input hash of the same
+tensor in the next proof. With a single output, the combined output hash is
+already that tensor's hash, so `output_hash_mode` is only needed for proofs with
+several outputs. For the hashes to match, both must
 have the same salt, shape and scale. `verify` checks one proof at a time;
 comparing the hashes of linked proofs is up to the caller.
 
-- The mode is committed in the proof and in the vk, so a proof made in one mode
-  is refused by a vk for the other. These journals have version 4; in the
-  default mode, journals keep version 3 and are unchanged.
-- Outputs are always hashed together, so a proof with several outputs gives one
-  hash that covers all of them.
+- The modes are committed in the proof and in the vk, so a proof made in one
+  mode is refused by a vk for the other. Journals with either mode set to
+  `per_tensor` have version 4; with both modes at the default, journals keep
+  version 3 and are unchanged.
 - Inputs are read as 32-bit floats, so hashes may not match if an output's
   integer (value * 2^scale) is larger than 2^24, because it can be rounded.
 - With a shared salt, equal tensors have equal hashes, so anyone can see where
@@ -436,7 +443,7 @@ zpoq.verify("proof.json", "vk.json")                       # returns the public 
 
 ```
 zpoq gen-settings --settings settings.json --input-visibility private --output-visibility public --param-visibility hashed \
-                  [--input-scale 7] [--param-scale 7] [--scale-rebase-multiplier 1] [--rebase-scale N] [--float] [--input-hash-mode per_tensor]
+                  [--input-scale 7] [--param-scale 7] [--scale-rebase-multiplier 1] [--rebase-scale N] [--float] [--input-hash-mode per_tensor] [--output-hash-mode per_tensor]
 zpoq compile-circuit --model network.onnx --settings settings.json --compiled network.zpoq [--input input.json]
 zpoq gen-witness --model network.zpoq --settings settings.json --input input.json --witness witness.json [--salt HEX]
 zpoq mock     --model network.zpoq --settings settings.json --input input.json   # public values only; --native for a quick native run
@@ -578,6 +585,8 @@ Options that trade speed for something else:
 - `--segment-po2` (default 19): cycles per proving chunk, 2^po2. Smaller uses
   less memory on larger models. For the MLP, 18 splits the run into two
   segments and is slower (CPU 25.7 s, GPU 2.3 s) with no memory saving.
+  If a run would end in a segment of fewer than 2^14 cycles, which a succinct
+  receipt cannot lift, `prove` retries with the next larger size.
 - `--receipt succinct` (default) folds all segments into one small receipt with
   a recursion step. `--receipt composite` skips that step, so it is faster, but
   the proof is larger (513 KB file for the MLP; CPU 11.3 s, GPU 1.6 s) and

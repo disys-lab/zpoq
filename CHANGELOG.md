@@ -5,7 +5,29 @@ one. Hashes, vks and proofs are **not** compatible across stages: regenerate
 them when moving between versions (the journal version guards against mixing
 them up).
 
-## Unreleased
+## v0.1.4
+
+- `prove` retries with larger segments when a run ends in a 2^13-row
+  segment, which used to fail with "given zkr not found:
+  lift_rv32im_v2_13.zkr": RISC Zero can end a run with such a segment, but
+  succinct receipts can only lift segments of 2^14 or more. When proving fails
+  and the run has such a segment, `prove` tries again with the next larger
+  `--segment-po2`, up to 23; other failures are returned unchanged. Runs that
+  fit are proven exactly as before. This is a workaround, not a guarantee: a
+  run could leave a small final segment at every size (#3).
+- `output_hash_mode: "per_tensor"` (`run_args`, `gen-settings
+  --output-hash-mode`, Python `output_hash_mode=`): hashed outputs are published
+  as one hash per output tensor, each equal to the per-tensor input hash of the
+  same tensor in another proof, so proofs with several outputs can be chained
+  tensor by tensor. Independent of `input_hash_mode`; either set to
+  `per_tensor` gives a version 4 journal. The combined default is unchanged.
+  The guest program changed, so its image ID did too: make new vks.
+
+## v0.1.3
+
+- Published v0.1.2 as a GitHub release; no code changes.
+
+## v0.1.2
 
 - `input_hash_mode: "per_tensor"` (`run_args`, `gen-settings
   --input-hash-mode`, Python `input_hash_mode=`): hashed inputs are published
